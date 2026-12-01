@@ -1,0 +1,58 @@
+# Build and unit-test sysbox-runc on every pull request.
+#
+# The shared setup (sibling repos, Go, protoc) lives in a composite action in
+# the sysbox superproject.
+
+name: ci
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BUILDTAGS: seccomp apparmor idmapped_mnt
+
+jobs:
+  unit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      # The pull request under test.
+      - uses: actions/checkout@v4
+        with:
+          path: sysbox-runc
+
+      - uses: rodnymolina/sysbox/.github/actions/sibling-layout@add-ci-action
+        with:
+          component: sysbox-runc
+          siblings: sysbox-ipc sysbox-libs
+          apt-packages: libapparmor-dev
+
+      - name: Build
+        working-directory: sysbox-runc
+        env:
+          CGO_ENABLED: "1"
+        run: go build -buildvcs=false -tags "$BUILDTAGS" ./...
+
+      # Many of the tests create mounts, namespaces and cgroups, so they must
+      # run as root. Two things are left out on purpose:
+      #   - The libcontainer/integration tests, which need a busybox rootfs
+      #     that only the Sysbox test image provides.
+      #   - The vet checks that go test runs by default, because the inherited
+      #     runc code has format-string findings that fail them.
+      - name: Unit tests
+        working-directory: sysbox-runc
+        run: |
+          pkgs=$(go list -buildvcs=false ./... | grep -v '/libcontainer/integration$')
+          sudo -E env "PATH=$PATH" "HOME=$HOME" \
+            go test -buildvcs=false -vet=off -timeout 10m -tags "$BUILDTAGS" $pkgs
